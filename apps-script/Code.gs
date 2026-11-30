@@ -14,7 +14,7 @@ var CFG = {
   EXAMS_FOLDER: '1C-MVkIDTd32gdyJGbXf0FK71tBbWvOpj', // «اختبارات الجمعية»
   EXAMS_BOOK: '1-9703iB9aw_fnOTk4J5M_MxIEDRetPJFtdW6xHGjkfk', // «رفع الطلاب للإختبارات 1448هـ — من منصة زمر النور»
   TATT_FOLDER: '1S_djz_jS8SpB7bA06oHTGaRiRlbzcnfl', // «تحضير المعلمين»
-  TATT_SHEET: '1exnbEmx-FPGYFgoQYF2vJF--4T0hBBxhdEvYnvpuogw', // «كشف متابعة جائزة المعلم المتميز» = ملف تحضير المعلمين
+  TATT_SHEET: '1PiHMh3jVffcvvFeBe0N2H2EBxOHLuY6Y7TXSsIEkq38', // «جديد كشف متابعة جائزة المعلم المتميز» = ملف تحضير المعلمين (نوفمبر 2026)
   REG_IDS: ['1TOwBiMn4rONMmGbzkQjzbqVuLSIteR2TbNuIK-pe8P8', '1NK8QPaf9WQaUSXA5bDzcl7m5ZLb3SJ5ISb-sokQZlTc'] // نماذج التسجيل 1448 ثم 1447
 };
 var ROLE_AR = {system:'النظام', admin:'الإدارة', exams:'لجنة الاختبارات', teacher:'معلم'};
@@ -65,6 +65,7 @@ function handle_(req) {
     if (a === 'contact') return contact_(me, p);
     if (a === 'examsSync') { if (me.role !== 'system' && me.role !== 'admin') return {ok: false, error: 'للإدارة فقط'}; return ok_({url: syncExamsBook_(readDb_().db)}); }
     if (a === 'tattSync') return tattSync_(me);
+    if (a === 'examsImport') return examsImportAction_(me);
     if (a === 'photos') return photos_(me);
     if (a === 'photo') return setPhoto_(me, p);
     if (a === 'importPhotos') return importPhotos_(me);
@@ -77,7 +78,7 @@ function ok_(o) { o.ok = true; return o; }
 function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k); }
 function norm_(s) { return String(s || '').replace(/^أ\.\s*/, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\s+/g, '').toLowerCase(); }
 function tokens_(s) { return String(s || '').replace(/^أ\.\s*/, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').trim().split(/\s+/); }
-var TALIAS = {'حسن زكريا': 'حسن جنيدي', 'حسن زكريا جنيدي': 'حسن جنيدي'};
+var TALIAS = {'حسن زكريا': 'حسن جنيدي', 'حسن زكريا جنيدي': 'حسن جنيدي', 'هادي المداوسي': 'هادي العمشاني'};
 function canon_(n) { n = String(n || '').replace(/^(أ\.|الشيخ|الأستاذ|د\.)\s*/, '').trim(); return TALIAS[n] || n; }
 function today_() { return Utilities.formatDate(new Date(), 'Asia/Riyadh', 'yyyy-MM-dd'); }
 function addDays_(d, n) { var x = new Date(d + 'T12:00:00+03:00'); x.setDate(x.getDate() + n); return Utilities.formatDate(x, 'Asia/Riyadh', 'yyyy-MM-dd'); }
@@ -400,7 +401,7 @@ function boot_(me, p) {
   }
   var out = {me: pub, data: data, link: appUrl_(), serverTime: new Date().toISOString(), photosVer: (prop_('PHOTOS_VER') || '0') + ':' + Object.keys(db.photos || {}).map(function (k) { return k + (db.photos[k].file || '').slice(-4); }).join('')};
   if (me.role === 'system') out.accounts = readAccounts_();
-  if (full) out.examsBook = 'https://docs.google.com/spreadsheets/d/' + (prop_('EXAMS_BOOK') || CFG.EXAMS_BOOK) + '/edit';
+  if (full) out.examsBook = 'https://docs.google.com/spreadsheets/d/' + (prop_('EXAMS_SRC') || EXAMS_SRC) + '/edit';
   var etag = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(out.data) + JSON.stringify(out.me) + (out.accounts ? JSON.stringify(out.accounts) : '')));
   if (p.etag && p.etag === etag) return ok_({same: true, etag: etag});
   out.etag = etag;
@@ -695,6 +696,7 @@ function installTriggersOnly_() {
 /** تسخين ملفات التحضير كل 5 دقائق حتى يفتح التطبيق بسرعة */
 function warmGrids() {
   try { tattImport_(false); } catch (e) {}
+  try { examsImport_(false); } catch (e) {}
   try { var db = readDb_().db; Object.keys(db.files || {}).forEach(function (id) { var f = db.files[id]; readFile_({id: id, file_id: f.file_id, halaqa: f.halaqa, stage: f.stage, order: f.order, teachers: f.teachers, students: f.students, sheet: f.sheet, first_sunday: f.first_sunday}, true); }); } catch (e) {}
 }
 /** شغّلها مرة واحدة من المحرر: تُنشئ مشغّل التسخين ومشغّل كشف اللجنة */
@@ -886,9 +888,16 @@ var TATT_FILE_MAP = {'حاضر': 'حاضر', 'متأخر': 'متأخر', 'غائ
 var TATT_FROM_FILE = {'حاضر': 'حاضر', 'متأخر': 'متأخر', 'غائب': 'غائب', 'مستأذن': 'معتذر', 'معتذر': 'معتذر'};
 function tattClean_(n) { return String(n || '').replace(/^\s*(?:[أا]\s*\.|الأستاذ|الشيخ)\s*/, '').replace(/\s+/g, ' ').trim(); }
 function tattSheet_() {
-  var ss = SpreadsheetApp.openById(prop_('TATT_SHEET') || CFG.TATT_SHEET), shs = ss.getSheets(), sh = shs[0];
-  for (var i = 0; i < shs.length; i++) { var t = shs[i].getRange(1, 1, 2, 6).getDisplayValues().join(' '); if (/حضور المعلم/.test(t)) { sh = shs[i]; break; } }
-  return sh;
+  /* ورقة الشهر الحالي: من الأوراق التي فيها «حضور المعلم» نأخذ أحدث ورقة بدأت قبل اليوم أو فيه (وإلا أقرب ورقة قادمة) */
+  var ss = SpreadsheetApp.openById(prop_('TATT_SHEET_V2') || CFG.TATT_SHEET), shs = ss.getSheets(), td = today_(), best = null, next = null, first = null;
+  for (var i = 0; i < shs.length; i++) {
+    var top = shs[i].getRange(1, 1, 2, 6).getDisplayValues().join(' '); if (!/حضور المعلم/.test(top)) continue; if (!first) first = shs[i];
+    var hdr = shs[i].getRange(1, 1, Math.min(10, shs[i].getLastRow() || 1), Math.min(40, shs[i].getLastColumn() || 1)).getDisplayValues(), ds = [];
+    hdr.forEach(function (r) { r.forEach(function (x) { var m = /(\d{1,2})\s*\/\s*(\d{1,2})\s*\/\s*(\d{4})/.exec(x); if (m) ds.push(m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2)); }); });
+    if (!ds.length) continue; ds.sort(); var st = ds[0];
+    if (st <= td) { if (!best || st > best.st) best = {sh: shs[i], st: st}; } else if (!next || st < next.st) next = {sh: shs[i], st: st};
+  }
+  return (best && best.sh) || (next && next.sh) || first || shs[0];
 }
 /** يقرأ هيكل الملف: صف التواريخ وأعمدتها، وصفوف المعلمين */
 function tattParse_(sh, db) {
@@ -931,7 +940,7 @@ function tattPush_(db, tid, date, status) {
   var sh = tattSheet_(), P = tattParse_(sh, db);
   var R = P.rows[tid]; if (!R) return 'no_teacher';
   var guard = 0;
-  while (!P.cols[date] && date > P.dates[P.dates.length - 1] && guard++ < 3) { tattAddWeek_(P); SpreadsheetApp.flush(); P = tattParse_(sh, db); R = P.rows[tid]; }
+  /* لا نضيف أسابيع تلقائياً: كل شهر له ورقة بمعادلاتها، والمنصة تنتقل لورقة الشهر الجديد بنفسها */
   var c = P.cols[date]; if (!c) return 'no_date';
   sh.getRange(R.row, c).setValue(status ? (TATT_FILE_MAP[status] || status) : '');
   CacheService.getScriptCache().remove('tatt_imp');
@@ -1059,4 +1068,132 @@ function fixV15() {
   var f = (db.files || {}).f07; if (f && (f.teachers || []).indexOf('باسل اليغنم') < 0) { f.teachers = (f.teachers || []).concat(['باسل اليغنم']); setDoc_('files', 'f07', f, 'النظام'); out.push('باسل اليغنم في حلقة أولى متوسط'); }
   try { CacheService.getScriptCache().remove('tatt_imp'); out.push(JSON.stringify(tattImport_(true))); } catch (e) { out.push('tatt: ' + e.message); }
   Logger.log(out.join('\n')); return out;
+}
+
+/* ================= ملف الاختبارات «03رفع الطلاب للإختبارات-1448ه» — الملف هو المرجع ================= */
+/* كل 5 دقائق (warmGrids) وبزر «تحديث من ملف الاختبارات»: تُقرأ أعمدة A:M فقط من كل ورقة اختبارات
+   (الهويات والجوالات في N فما بعد لا تُقرأ)، وتُعتمد في المنصة: أي درجة تُكتب في الملف تظهر منجزة،
+   ويُطابق الطالب بسجل الطلاب بالاسم، أو بربط تختاره الإدارة مرة واحدة (config/exam_links). */
+var EXAMS_SRC = '1fuSEnwwUYxeAQsoZIu8bocXDSeaLXX3Un9t8I_w319k';
+function exCell_(v) { return v === null || v === undefined ? '' : String(v).replace(/\s+/g, ' ').trim(); }
+function exNum_(v) { var s = exCell_(v).replace(/[٠-٩]/g, function (d) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); }); return s !== '' && !isNaN(+s) ? +s : null; }
+function exDate_(v) {
+  if (Object.prototype.toString.call(v) === '[object Date]') return isNaN(v.getTime()) ? '' : Utilities.formatDate(v, 'Asia/Riyadh', 'yyyy-MM-dd');
+  var s = exCell_(v).replace(/[٠-٩]/g, function (d) { return '٠١٢٣٤٥٦٧٨٩'.indexOf(d); }), m;
+  if ((m = /^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/.exec(s))) return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+  if ((m = /^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})/.exec(s))) return m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  return '';
+}
+function exGrade_(g, score) {
+  var n = norm_(g);
+  if (!n) return score !== null ? grade_(score) : '';
+  if (n.indexOf('ممت') === 0) return 'ممتاز'; if (n.indexOf('جيدجد') === 0) return 'جيد جداً'; if (n === 'جيد') return 'جيد';
+  if (n.indexOf('مقبول') === 0) return 'مقبول'; if (/لميجتز|راسب/.test(n)) return 'لم يجتز'; return exCell_(g);
+}
+/** يقرأ ملف الاختبارات ويرجع الصفوف والمستهدف */
+function exReadSrc_() {
+  var ss = SpreadsheetApp.openById(prop_('EXAMS_SRC') || EXAMS_SRC), out = [], targets = null, perH = null;
+  var shs = ss.getSheets();
+  shs.forEach(function (sh, ti) {
+    var last = Math.min(sh.getLastRow(), 1500); if (last < 2) return;
+    var v = sh.getRange(1, 1, last, 13).getValues();
+    var hr = -1, c = {};
+    for (var i = 0; i < v.length && hr < 0; i++) {
+      var r = v[i].map(function (x) { return norm_(exCell_(x)); }), si = r.indexOf(norm_('اسم الطالب'));
+      if (si >= 0 && r.some(function (x) { return x.indexOf('فرعالا') === 0; })) {
+        hr = i; var at = function (t) { return r.indexOf(norm_(t)); }, pre = function (t) { var k = norm_(t); for (var j = 0; j < r.length; j++) if (r[j].indexOf(k) === 0) return j; return -1; };
+        c = {ex: at('اسم المعلم'), stage: at('المرحلة'), st: si, br: pre('فرع الا'), nat: at('الجنسية'), hq: pre('الحلقة المضاف'), date: pre('موعد الا'), score: at('نتيجة'), grade: at('التقدير'), notes: at('ملاحظات')};
+      }
+    }
+    if (hr < 0) return; // ليست ورقة اختبارات (مثل «طلاب المسجد»)
+    var g = function (R, k) { return c[k] >= 0 ? R[c[k]] : ''; };
+    for (var r2 = hr + 1; r2 < v.length; r2++) {
+      var R = v[r2], name = exCell_(g(R, 'st')); if (!name) continue;
+      var date = exDate_(g(R, 'date')), sc = exNum_(g(R, 'score')), scTxt = exCell_(g(R, 'score'));
+      var hq = exCell_(g(R, 'hq')).split('/').map(function (x) { return x.trim(); }).filter(String);
+      var notes = [exCell_(g(R, 'notes')), sc === null && scTxt ? 'النتيجة في الملف: ' + scTxt : ''].filter(String).join(' · ');
+      var br = exCell_(g(R, 'br')), brN = exNum_(br), w = date ? dow_(date) : -1;
+      var mode = /المحضر/.test(notes) ? (/بعد/.test(notes) ? 'المحضرة / عن بعد' : 'المحضرة / حضوري') : /عن بعد/.test(notes) ? 'عن بعد' : (w === 1 || w === 3) ? 'عن بعد' : date ? 'حضوري' : '';
+      var score = sc === null ? null : Math.max(0, Math.min(100, sc));
+      out.push({tab: sh.getName(), row: r2 + 1, student: name, examiner: exCell_(g(R, 'ex')), stage: exCell_(g(R, 'stage')), branch: brN !== null ? brN : br,
+        track: brN !== null ? 'فروع' : (br || 'فروع'), nationality: exCell_(g(R, 'nat')), halaqa: hq.length > 1 ? hq[hq.length - 1] : (hq[0] || ''), hteacher: hq.length > 1 ? hq[0] : '',
+        date: date, mode: mode, score: score, grade: exGrade_(g(R, 'grade'), score), notes: notes});
+    }
+    // المستهدف وجدول الحلقات (أعلى الورقة) — من أحدث ورقة فيها الجدول
+    for (var i2 = 0; i2 < Math.min(hr, 40); i2++) {
+      var rr = v[i2].map(exCell_);
+      if (rr.indexOf('اسم المعلم') >= 0 && rr.indexOf('الحلقة') >= 0) { for (var k = 0; k < rr.length; k++) { var m = /من\s*(\d+)/.exec(rr[k]); if (m) perH = +m[1]; } }
+    }
+    try {
+      var t = {stages: {}}, a = sh.getRange(1, 12, 3, 4).getValues();
+      a.forEach(function (r) { for (var j = 0; j + 1 < r.length; j += 2) { var kk = norm_(exCell_(r[j])), n = exNum_(r[j + 1]); if (n === null) continue; if (kk === norm_('الفروع')) t.total = n; else if (kk === norm_('الحفاظ')) t.hafaz = n; else if (kk === norm_('متقن')) t.mutqin = n; else if (kk.indexOf(norm_('مراجعة')) === 0) t.muraja = n; } });
+      var mcol = sh.getRange(1, 13, Math.min(hr, 40) || 1, 1).getValues(), ri = -1;
+      for (var q = 0; q < mcol.length; q++) if (exCell_(mcol[q][0]) === 'المرحلة') { ri = q; break; }
+      if (ri >= 0) sh.getRange(ri + 2, 13, 9, 2).getValues().forEach(function (r) { var st = exCell_(r[0]), n = exNum_(r[1]); if (st && n !== null && !/الإجمالي|الاجمالي/.test(st)) t.stages[st] = n; });
+      if (t.total !== undefined || Object.keys(t.stages).length) targets = t;
+    } catch (e) {}
+  });
+  return {rows: out, targets: targets, perH: perH, url: ss.getUrl()};
+}
+function exKey_(name, branch) { return norm_(name) + '|' + String(branch); }
+function examsImport_(force) {
+  var cache = CacheService.getScriptCache();
+  if (!force && cache.get('ex_imp')) return {skipped: true};
+  var src = exReadSrc_();
+  var lock = LockService.getScriptLock(); lock.waitLock(25000);
+  try {
+    var store = readDb_(), db = store.db, sh = store.sh, stamp = new Date().toISOString();
+    var links = ((db.config || {}).exam_links) || {}, byName = {};
+    Object.keys(db.students || {}).forEach(function (id) { var k = norm_(db.students[id].name); if (k && !byName[k]) byName[k] = id; });
+    var exams = db.exams || {}, idxK = {};
+    Object.keys(exams).forEach(function (id) { var e = exams[id]; if (e.kind === 'داخلي') return;
+      var k = exKey_(e.student, e.branch); if (!idxK[k]) idxK[k] = id; if (e.student_id) { var k2 = e.student_id + '|' + String(e.branch); if (!idxK[k2]) idxK[k2] = id; }
+      var kn = norm_(e.student); if (e.student_id && kn && !byName[kn]) byName[kn] = e.student_id; });
+    var seen = {}, used = {}, upd = [], add = [], del = [], unmatched = [], nDone = 0;
+    src.rows.forEach(function (x) {
+      var key = norm_(x.student), sid = links[key] || byName[key] || '';
+      if (!sid) unmatched.push({key: key, name: x.student, tab: x.tab, row: x.row, branch: x.branch});
+      var base = exKey_(x.student, x.branch), k = base, n = 1; while (seen[k]) k = base + '#' + (++n); seen[k] = 1;
+      var id = (n === 1 && (idxK[k] || (sid && idxK[sid + '|' + String(x.branch)]))) || ('xf' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, k)).slice(0, 10));
+      if (used[id]) id = 'xf' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, k + '#' + x.row)).slice(0, 10);
+      used[id] = 1;
+      var cur = exams[id] || {};
+      var st = (db.students || {})[sid] || {};
+      var doc = JSON.parse(JSON.stringify(cur));
+      doc.kind = 'الجمعية'; doc.student = x.student; doc.student_id = sid || cur.student_id || ''; doc.branch = x.branch; doc.track = x.track;
+      doc.examiner = x.examiner; doc.stage = x.stage || cur.stage || st.stage || ''; doc.halaqa = x.halaqa || cur.halaqa || ''; doc.nationality = x.nationality || cur.nationality || '';
+      doc.date = x.date || cur.date || ''; doc.mode = x.mode || cur.mode || ''; doc.score = x.score; doc.grade = x.grade; doc.notes = x.notes;
+      doc.status = x.score !== null ? 'منجز' : doc.date ? 'مجدول' : 'مرفوع'; doc.src = 'file'; doc.file_ref = x.tab + '!' + x.row;
+      if (x.score !== null) nDone++;
+      var a = JSON.stringify(doc), b = JSON.stringify(cur);
+      if (a !== b) { if (store.idx['exams|' + id]) upd.push([id, a]); else add.push(['exams', id, a, stamp, 'ملف الاختبارات']); }
+    });
+    // ما أُضيف من الملف ثم حُذف منه يُحذف من المنصة (ما رُفع من المنصة نفسها لا يُمس)
+    Object.keys(exams).forEach(function (id) { var e = exams[id]; if (e.kind !== 'داخلي' && e.src === 'file' && !used[id] && store.idx['exams|' + id]) del.push(store.idx['exams|' + id]); });
+    upd.forEach(function (u) { sh.getRange(store.idx['exams|' + u[0]], 3, 1, 3).setValues([[u[1], stamp, 'ملف الاختبارات']]); });
+    if (add.length) sh.getRange(sh.getLastRow() + 1, 1, add.length, 5).setValues(add);
+    del.sort(function (a, b) { return b - a; }).forEach(function (r) { sh.deleteRow(r); });
+    // المستهدف من الملف
+    var cfgT = (db.config || {}).targets || {}, nt = JSON.parse(JSON.stringify(cfgT));
+    if (src.targets) { if (src.targets.total !== undefined) nt.total = src.targets.total; if (Object.keys(src.targets.stages).length) nt.stages = src.targets.stages;
+      ['hafaz', 'mutqin', 'muraja'].forEach(function (k) { if (src.targets[k] !== undefined) nt[k] = src.targets[k]; }); }
+    if (src.perH) nt.per_halaqa = src.perH;
+    var legacy = []; Object.keys(exams).forEach(function (id) { var e = exams[id]; if (e.kind !== 'داخلي' && e.src !== 'file' && !used[id]) legacy.push({id: id, student: e.student || '', branch: e.branch || '', date: e.date || '', score: e.score === undefined ? null : e.score}); });
+    var info = {at: stamp, rows: src.rows.length, done: nDone, unmatched: unmatched, legacy: legacy, url: src.url};
+    var cfgW = [['targets', nt], ['exam_import', info]];
+    // نعيد قراءة الفهارس بعد الحذف قبل كتابة الإعدادات
+    store = readDb_(); sh = store.sh;
+    cfgW.forEach(function (c) { var j = JSON.stringify(c[1]), row = store.idx['config|' + c[0]];
+      if (c[0] === 'exam_import') { var old = ((store.db.config || {}).exam_import) || {}; if (JSON.stringify({r: old.rows, d: old.done, u: old.unmatched, l: old.legacy}) === JSON.stringify({r: info.rows, d: info.done, u: info.unmatched, l: info.legacy}) && old.at && (Date.now() - new Date(old.at).getTime()) < 30 * 60000 && !upd.length && !add.length && !del.length) return; }
+      if (c[0] === 'targets' && JSON.stringify(c[1]) === JSON.stringify(cfgT)) return;
+      if (row) sh.getRange(row, 3, 1, 3).setValues([[j, stamp, 'ملف الاختبارات']]); else sh.appendRow(['config', c[0], j, stamp, 'ملف الاختبارات']); });
+    SpreadsheetApp.flush();
+    if (upd.length || add.length || del.length) { try { report_('exams', readDb_().db); } catch (e) {} }
+    cache.put('ex_imp', '1', 240);
+    return {rows: src.rows.length, done: nDone, added: add.length, updated: upd.length, deleted: del.length, unmatched: unmatched, url: src.url};
+  } finally { lock.releaseLock(); }
+}
+function examsImportAction_(me) {
+  if (me.role !== 'system' && me.role !== 'admin') return {ok: false, error: 'للإدارة فقط'};
+  return ok_(examsImport_(true));
 }
