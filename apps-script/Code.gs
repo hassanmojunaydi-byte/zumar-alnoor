@@ -1154,7 +1154,9 @@ function examsImport_(force) {
       var key = norm_(x.student), sid = links[key] || byName[key] || '';
       if (!sid) unmatched.push({key: key, name: x.student, tab: x.tab, row: x.row, branch: x.branch});
       var base = exKey_(x.student, x.branch), k = base, n = 1; while (seen[k]) k = base + '#' + (++n); seen[k] = 1;
-      var id = (n === 1 && (idxK[k] || (sid && idxK[sid + '|' + String(x.branch)]))) || ('xf' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, k)).slice(0, 10));
+      /* إن وُجد اختبار قديم في المنصة لنفس الطالب والفرع (لم يأتِ من الملف) نعتمده هو، ويُحذف أي نسخة مكررة أُنشئت من الملف باسم مختلف */
+      var legacyId = sid ? idxK[sid + '|' + String(x.branch)] : null; if (legacyId && (!exams[legacyId] || exams[legacyId].src === 'file')) legacyId = null;
+      var id = (n === 1 && (legacyId || idxK[k] || (sid && idxK[sid + '|' + String(x.branch)]))) || ('xf' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, k)).slice(0, 10));
       if (used[id]) id = 'xf' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, k + '#' + x.row)).slice(0, 10);
       used[id] = 1;
       var cur = exams[id] || {};
